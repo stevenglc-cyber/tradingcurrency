@@ -17,6 +17,7 @@ import time
 import uuid
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 try:
     from zoneinfo import ZoneInfo
@@ -450,9 +451,26 @@ def phan_tich(lay_nen=lay_nen_gio, bay_gio=None):
     tho = {}
     dau = dau_ngay_san(bay_gio)
     cach_do, moc_dau, moc_cuoi = "từ giá mở cửa ngày", dau, bay_gio
+
+    # Tải song song 28 cặp tiền tệ bằng đa luồng (giảm thời gian từ ~45s xuống ~3-5s)
+    ket_qua_tho = {}
+    if lay_nen is lay_nen_gio:
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            futs = {ex.submit(lay_nen, TIEN[i] + TIEN[j]): (i, j) for (i, j) in CAP}
+            for fut in as_completed(futs):
+                ij = futs[fut]
+                try:
+                    ket_qua_tho[ij] = fut.result()
+                except Exception as e:
+                    print(f"Lỗi tải song song {TIEN[ij[0]]}{TIEN[ij[1]]}: {e}")
+                    ket_qua_tho[ij] = []
+    else:
+        for (i, j) in CAP:
+            ket_qua_tho[(i, j)] = lay_nen(TIEN[i] + TIEN[j])
+
     for (i, j) in CAP:
         ten = TIEN[i] + TIEN[j]
-        nen = [x for x in lay_nen(ten) if x[0] < bay_gio]
+        nen = [x for x in ket_qua_tho.get((i, j), []) if x[0] < bay_gio]
         if len(nen) < 100:
             print(f"Thiếu dữ liệu {ten}, bỏ qua")
             continue
@@ -580,31 +598,41 @@ def phan_tich(lay_nen=lay_nen_gio, bay_gio=None):
         if d["cap"] not in cac_cap_can_lay:
             cac_cap_can_lay.append(d["cap"])
 
-    print(f"Đang tải nến M15, 1D và 1W kèm Sonic R cho {len(cac_cap_can_lay)} cặp theo dõi...")
-    for ten_cap in cac_cap_can_lay:
-        so = 3 if "JPY" in ten_cap else 5
+    print(f"Đang tải song song nến M15, 1D và 1W kèm Sonic R cho {len(cac_cap_can_lay)} cặp theo dõi...")
+    def _tai_da_khung_1_cap(ten_cap):
+        so_le = 3 if "JPY" in ten_cap else 5
         parts = ten_cap.split('/')
         if (parts[0], parts[1]) in [(TIEN[i], TIEN[j]) for (i, j) in CAP]:
             ij = (TIEN.index(parts[0]), TIEN.index(parts[1]))
         elif (parts[1], parts[0]) in [(TIEN[i], TIEN[j]) for (i, j) in CAP]:
             ij = (TIEN.index(parts[1]), TIEN.index(parts[0]))
         else:
-            continue
-        
-        if ij in tho:
-            da_dong, dang_chay = gop_nen_4_gio(tho[ij], bay_gio)
-            tat_ca = da_dong + dang_chay
-            h4_bars = [[b["dong"], b["o"], b["h"], b["l"], b["c"]] for b in tat_ca]
-            pack_h4 = dong_goi_nen_kem_ema(h4_bars, so, 150)
-            pack_m15_d1 = lay_nen_15m_va_1d(ten_cap, so)
-            da_khung[ten_cap] = {
-                "15": pack_m15_d1.get("15", []),
-                "240": pack_h4,
-                "D": pack_m15_d1.get("D", []),
-                "W": pack_m15_d1.get("W", []),
-            }
+            return ten_cap, None
+        if ij not in tho:
+            return ten_cap, None
+        da_dong, dang_chay = gop_nen_4_gio(tho[ij], bay_gio)
+        tat_ca = da_dong + dang_chay
+        h4_bars = [[b["dong"], b["o"], b["h"], b["l"], b["c"]] for b in tat_ca]
+        pack_h4 = dong_goi_nen_kem_ema(h4_bars, so_le, 150)
+        pack_m15_d1 = lay_nen_15m_va_1d(ten_cap, so_le)
+        return ten_cap, {
+            "15": pack_m15_d1.get("15", []),
+            "240": pack_h4,
+            "D": pack_m15_d1.get("D", []),
+            "W": pack_m15_d1.get("W", []),
+        }
 
-    return {
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs_dk = [ex.submit(_tai_da_khung_1_cap, tc) for tc in cac_cap_can_lay]
+        for fut in as_completed(futs_dk):
+            try:
+                tc, val = fut.result()
+                if val is not None:
+                    da_khung[tc] = val
+            except Exception as e:
+                print(f"Lỗi tải đa khung: {e}")
+
+    kq_tong = {
         "cap_nhat": cap_nhat_str,
         "nen_4_gio_dong": nen_4_gio_dong_str,
         "ma_nen": nen_dong_moi_nhat,
@@ -617,6 +645,113 @@ def phan_tich(lay_nen=lay_nen_gio, bay_gio=None):
         "cai_dat": {"so_nen_dinh_day": SO_NEN_XET_DINH_DAY, "so_nen_gan_nhat": SO_NEN_GAN_NHAT_XET,
                     "so_nen_muc_tieu": SO_NEN_TIM_MUC_TIEU},
     }
+
+    # Tải Lịch Kinh Tế (Tin Đỏ Tác Động Cao từ Forex Factory) và gắn cảnh báo vào từng cặp
+    tin_cao = lay_tin_tac_dong_cao(bay_gio)
+    kq_tong["tin_cao"] = tin_cao
+    if tin_cao:
+        gan_tin_vao_cap(kq_tong, tin_cao)
+
+    return kq_tong
+
+
+# ---------------- Lịch Kinh Tế: Tin Tác Động Cao Trong Ngày (Forex Factory) ----------------
+LICH_KINH_TE = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+TEN_TIN_LICH = [
+    ("Core CPI", "Lạm phát lõi (Core CPI)"), ("CPI", "Chỉ số giá tiêu dùng (CPI)"),
+    ("Core PCE", "Lạm phát chi tiêu cá nhân lõi (Core PCE)"), ("PCE", "Lạm phát chi tiêu cá nhân (PCE)"),
+    ("PPI", "Chỉ số giá sản xuất (PPI)"), ("Inflation", "Lạm phát"),
+    ("Non-Farm", "Bảng lương phi nông nghiệp (Non-Farm)"), ("Unemployment Claims", "Đơn xin trợ cấp thất nghiệp"),
+    ("Unemployment Rate", "Tỷ lệ thất nghiệp"), ("Claimant Count", "Số người xin trợ cấp thất nghiệp"),
+    ("Employment Change", "Thay đổi số việc làm"), ("ADP", "Việc làm khu vực tư nhân (ADP)"),
+    ("Average Hourly Earnings", "Thu nhập bình quân theo giờ"), ("Average Earnings", "Thu nhập bình quân"),
+    ("Wage", "Tiền lương"), ("JOLTS", "Số việc làm cần tuyển (JOLTS)"),
+    ("GDP", "Tăng trưởng kinh tế (GDP)"), ("Retail Sales", "Doanh số bán lẻ"),
+    ("ISM Manufacturing", "Chỉ số sản xuất ISM"), ("ISM Services", "Chỉ số dịch vụ ISM"),
+    ("Manufacturing PMI", "Chỉ số PMI sản xuất"), ("Services PMI", "Chỉ số PMI dịch vụ"),
+    ("PMI", "Chỉ số quản lý mua hàng (PMI)"),
+    ("Monetary Policy Statement", "Tuyên bố chính sách tiền tệ"), ("Monetary Policy Report", "Báo cáo chính sách tiền tệ"),
+    ("Rate Statement", "Tuyên bố lãi suất"), ("Federal Funds Rate", "Quyết định lãi suất của Fed"),
+    ("Interest Rate", "Quyết định lãi suất"), ("Cash Rate", "Quyết định lãi suất"),
+    ("Official Bank Rate", "Quyết định lãi suất"), ("Overnight Rate", "Quyết định lãi suất"),
+    ("Policy Rate", "Quyết định lãi suất"), ("Main Refinancing Rate", "Quyết định lãi suất"),
+    ("Minutes", "Biên bản cuộc họp lãi suất"), ("Press Conference", "Họp báo"),
+    ("Trade Balance", "Cán cân thương mại"), ("Consumer Confidence", "Niềm tin người tiêu dùng"),
+    ("Consumer Sentiment", "Tâm lý người tiêu dùng"), ("Industrial Production", "Sản xuất công nghiệp"),
+    ("Building Permits", "Giấy phép xây dựng"), ("Crude Oil Inventories", "Tồn kho dầu thô Mỹ"),
+    ("Budget", "Ngân sách"), ("Election", "Bầu cử"),
+    ("Tankan", "Khảo sát doanh nghiệp Tankan"), ("ZEW", "Chỉ số kỳ vọng kinh tế ZEW"),
+    ("Ifo", "Chỉ số kinh doanh Ifo"),
+]
+NGUOI_PHAT_BIEU = [
+    ("Fed Chair", "Chủ tịch Fed"), ("FOMC Member", "Thành viên Fed"),
+    ("ECB President", "Chủ tịch NHTW châu Âu (ECB)"), ("BOE Gov", "Thống đốc NHTW Anh (BOE)"),
+    ("BOJ Gov", "Thống đốc NHTW Nhật (BOJ)"), ("RBA Gov", "Thống đốc NHTW Úc (RBA)"),
+    ("RBNZ Gov", "Thống đốc NHTW New Zealand (RBNZ)"), ("BOC Gov", "Thống đốc NHTW Canada (BOC)"),
+    ("SNB Chairman", "Chủ tịch NHTW Thụy Sĩ (SNB)"), ("Treasury Secretary", "Bộ trưởng Tài chính Mỹ"),
+    ("President", "Tổng thống"),
+]
+
+
+def ten_tin_viet(ten):
+    """Dịch tên tin kinh tế tiếng Anh sang tiếng Việt dễ hiểu."""
+    if ten.endswith(" Speaks"):
+        nguoi = ten[:-7]
+        for goc, viet in NGUOI_PHAT_BIEU:
+            if nguoi.startswith(goc):
+                return f"{viet} {nguoi[len(goc):].strip()} phát biểu".replace("  ", " ")
+        return f"{nguoi} phát biểu"
+    for goc, viet in TEN_TIN_LICH:
+        if goc.lower() in ten.lower():
+            them = " (YoY)" if "y/y" in ten.lower() else " (MoM)" if "m/m" in ten.lower() else \
+                   " (QoQ)" if "q/q" in ten.lower() else ""
+            return viet + them
+    return ten
+
+
+def lay_tin_tac_dong_cao(bay_gio):
+    """Lấy các tin Đỏ (High Impact) của 8 đồng tiền G8 trong ngày giao dịch hiện tại từ Forex Factory."""
+    try:
+        req = urllib.request.Request(LICH_KINH_TE, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ds = json.load(r)
+    except Exception as loi:
+        print("Lấy lịch kinh tế Forex Factory lỗi:", loi)
+        return None
+    dau = dau_ngay_san(bay_gio)
+    kq = []
+    for t in ds:
+        if t.get("impact") != "High" or t.get("country") not in TIEN:
+            continue
+        try:
+            ts = int(datetime.fromisoformat(t["date"]).timestamp())
+        except Exception:
+            continue
+        if not (dau <= ts < dau + 86400):
+            continue
+        kq.append({
+            "ts": ts,
+            "gio": datetime.fromtimestamp(ts, GIO_VN).strftime("%H:%M"),
+            "tien": t["country"],
+            "ten": ten_tin_viet(t["title"]),
+            "ten_goc": t["title"],
+            "du_bao": t.get("forecast", ""),
+            "ky_truoc": t.get("previous", ""),
+            "da_ra": ts <= bay_gio,
+        })
+    kq.sort(key=lambda x: x["ts"])
+    return kq
+
+
+def gan_tin_vao_cap(kq, tin):
+    """Gắn nhãn cảnh báo tin Đỏ sắp ra hôm nay vào từng cặp theo dõi và lệnh đề xuất."""
+    sap_ra = [x for x in tin if not x["da_ra"]]
+    for ds in (kq["theo_doi"], kq["dat"]):
+        for d in ds:
+            hai = d["cap"].split("/")
+            co = [x for x in sap_ra if x["tien"] in hai]
+            if co:
+                d["tin"] = ", ".join(dict.fromkeys(f"{x['tien']} {x['gio']}" for x in co))
 
 
 def soan_tin_tom_tat(kq, tin_hieu_moi=False):
@@ -644,6 +779,19 @@ def soan_tin_tom_tat(kq, tin_hieu_moi=False):
     if ng:
         t.append(f"Ngưỡng sức mạnh: {ng['tien_manh']} cần ≥ {ng['manh']:+.2f}% {'✅' if ng['manh_dat'] else '❌'} · "
                  f"{ng['tien_yeu']} cần ≤ {ng['yeu']:+.2f}% {'✅' if ng['yeu_dat'] else '❌'}")
+
+    tin = kq.get("tin_cao")
+    if tin is not None:
+        t += ["", "📅 <b>Tin Đỏ tác động cao hôm nay</b>"]
+        if not tin:
+            t.append("<i>Không có tin đỏ quan trọng</i>")
+        else:
+            t.append("<blockquote expandable>" + "\n".join(
+                f"{'✔️' if x['da_ra'] else '⏰'} {x['gio']} <b>{x['tien']}</b> · {x['ten']}"
+                + (f" (DB: {x['du_bao']})" if x.get("du_bao") else "")
+                for x in tin
+            ) + "</blockquote>")
+
     t.append("")
     t.append("<b>5 cặp mạnh – yếu đang theo dõi</b>")
     for x in kq.get("theo_doi", []):
@@ -651,7 +799,8 @@ def soan_tin_tom_tat(kq, tin_hieu_moi=False):
         co = "✅ " + x["trang_thai"] if x["trang_thai"] != "Chưa có mô hình đảo chiều" else "chờ mô hình"
         if not x.get("du_nguong", True):
             co = "⛔ sức mạnh chưa đủ ngưỡng" + (f" (có {x['trang_thai']})" if x["trang_thai"] != "Chưa có mô hình đảo chiều" else "")
-        t.append(f"{dau} {x['huong']} {x['cap']} · {co}")
+        canh_tin = f" ⏰<b>TIN {x['tin']}</b>" if x.get("tin") else ""
+        t.append(f"{dau} {x['huong']} {x['cap']} · {co}{canh_tin}")
     t.append("")
     if not kq["dat"]:
         t += ["Chưa cặp nào vừa đủ ngưỡng sức mạnh vừa có mô hình nến đảo chiều đúng hướng. Chờ nến tiếp theo."]
@@ -661,15 +810,20 @@ def soan_tin_tom_tat(kq, tin_hieu_moi=False):
             dau = "🟢" if d["huong"] == "MUA" else "🔴"
             cho = f" · Chờ hồi: {d['gia_cho']}" if "gia_cho" in d else ""
             h1 = " ➕ <b>nhấn chìm 1 giờ</b>" if d.get("h1") else ""
-            t.append(f"{k}. {dau} <b>{d['huong']} {d['cap']}</b>: {d['mo_hinh']} (đóng lúc {d['gio_nen']}){h1}")
+            canh_tin = f" · ⏰<b>TIN {d['tin']}</b>" if d.get("tin") else ""
+            t.append(f"{k}. {dau} <b>{d['huong']} {d['cap']}</b>: {d['mo_hinh']} (đóng lúc {d['gio_nen']}){h1}{canh_tin}")
             t.append(f"   Vào: {d['gia']} · TP: {d['muc_tieu']} · SL: {d['cat_lo']} · R:R 1:{d['loi_lo']}{cho}")
     if kq["canh_bao"]:
         t += ["", "<b>Cảnh báo rủi ro:</b>"] + [f"⚠️ {c}" for c in kq["canh_bao"]]
-    return "\n".join(t)
+    return "\n".join(t)[:4000]
 
 
 def chuan_bi_matplotlib():
-    """Cài phông DejaVu Sans để Matplotlib hiển thị tiếng Việt trên GitHub Actions."""
+    """Chỉ cài matplotlib khi thực sự có lệnh cần vẽ ảnh, giúp tiết kiệm 60s mỗi lượt quét."""
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "matplotlib"])
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

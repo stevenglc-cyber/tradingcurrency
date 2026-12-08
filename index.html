@@ -158,6 +158,15 @@
   .bear-card h4{color:var(--ban);margin:0 0 6px 0;font-size:13px;text-transform:uppercase}
   .cio-card{background:var(--ai-nen);border:1px solid var(--ai-vien);border-radius:10px;padding:12px 14px}
   .cio-card h4{color:var(--ai);margin:0 0 6px 0;font-size:13px;text-transform:uppercase}
+  /* Lịch Kinh Tế (Tin Đỏ Tác Động Cao - Forex Factory) */
+  .tin-khu{background:var(--mat);border:1px solid var(--vien);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+  .tin-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:7px 10px;border-radius:8px;background:var(--nen);border-left:3px solid var(--ban);font-size:13px}
+  .tin-row.da-ra{opacity:0.6;border-left-color:var(--phu)}
+  .tin-gio{font-family:var(--chu-so);font-weight:700;color:var(--chu);min-width:44px}
+  .tin-tien{display:inline-block;padding:2px 7px;border-radius:5px;font-family:var(--chu-so);font-weight:700;font-size:11px;background:var(--ban-nen);color:var(--ban)}
+  .tin-ten{flex:1;min-width:180px;font-weight:500;color:var(--chu)}
+  .tin-so{font-family:var(--chu-so);font-size:12px;color:var(--phu)}
+  .tin-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:5px;font-size:11px;font-weight:700;background:var(--ban-nen);color:var(--ban);margin-top:4px}
   </style>
 </head>
 <body>
@@ -248,6 +257,11 @@
     <h2 id="tieuDeSucManh">Sức mạnh tiền tệ (% từ giá mở cửa ngày)</h2>
     <p id="nguong" style="margin:4px 0 10px;color:var(--phu)"></p>
     <div class="sm" id="sucManh"></div>
+  </section>
+
+  <section id="khuTinCao">
+    <h2>📅 Lịch Kinh Tế — Tin Đỏ Tác Động Cao Hôm Nay (Forex Factory)</h2>
+    <div class="tin-khu" id="tinCao"><span style="color:var(--phu);font-size:13px">Đang tải lịch kinh tế…</span></div>
   </section>
 
   <section>
@@ -928,6 +942,7 @@ function veLenh(ds){
         <div><span>Lời/lỗ</span><span class="so">1:${so(d.loi_lo)}</span></div>
       </div>
       ${d.h1?`<div class="giaco">➕ Gia cố: ${d.h1}</div>`:''}
+      ${d.tin?`<div class="tin-pill">⏰ CẢNH BÁO TIN ĐỎ HÔM NAY: ${d.tin}</div>`:''}
       ${d.gia_cho?`<div class="cho">Nên chờ giá hồi về <b class="so">${d.gia_cho}</b> để lời/lỗ đạt 1:1,5</div>`:''}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
         <button class="btn-ai" style="margin:0;padding:8px" type="button" onclick="moAI(${k})">🤖 Thẩm Định AI</button>
@@ -1042,8 +1057,9 @@ function veLoai(ds){
       : (coMoHinh
         ? `<b style="color:var(--mua)">✅ ${trangThai}</b>`
         : `<span style="color:var(--phu)">Chờ mô hình</span>`);
+    const tinHtml = d.tin ? `<br><span class="tin-pill">⏰ TIN ${d.tin}</span>` : '';
     return `<tr>
-      <td><b>${d.cap}</b></td>
+      <td><b>${d.cap}</b>${tinHtml}</td>
       <td>${badge}</td>
       <td>${chenhHtml}</td>
       <td>${ttHtml}</td>
@@ -1054,6 +1070,31 @@ function veLoai(ds){
         </div>
       </td>
     </tr>`;
+  }).join('');
+}
+
+function veTinCao(ds){
+  const el = $('tinCao');
+  if(!el) return;
+  if(ds === null || ds === undefined){
+    el.innerHTML = `<span style="color:var(--phu);font-size:13px">Không kết nối được lịch kinh tế Forex Factory ở lần quét này.</span>`;
+    return;
+  }
+  if(!ds.length){
+    el.innerHTML = `<span style="color:var(--mua);font-size:13px;font-weight:600">✅ Hôm nay không có tin Đỏ (High Impact) nào cho 8 đồng tiền chính G8 — thị trường thuận lợi giao dịch kỹ thuật.</span>`;
+    return;
+  }
+  el.innerHTML = ds.map(x => {
+    const chiTiet = [
+      x.du_bao ? `Dự báo: <b>${x.du_bao}</b>` : '',
+      x.ky_truoc ? `Kỳ trước: ${x.ky_truoc}` : ''
+    ].filter(Boolean).join(' · ');
+    return `<div class="tin-row ${x.da_ra ? 'da-ra' : ''}">
+      <span class="tin-gio">${x.da_ra ? '✔️' : '⏰'} ${x.gio}</span>
+      <span class="tin-tien">${x.tien}</span>
+      <span class="tin-ten">${x.ten}</span>
+      ${chiTiet ? `<span class="tin-so">${chiTiet}</span>` : ''}
+    </div>`;
   }).join('');
 }
 
@@ -1183,6 +1224,7 @@ async function tai(){
     const ng=d.nguong;
     if($('nguong')) $('nguong').innerHTML=ng?`Ngưỡng sức mạnh: <b>${ng.tien_manh}</b> cần ≥ ${ng.manh>0?'+':''}${so(ng.manh.toFixed(2))}% ${ng.manh_dat?'✅':'❌'} · <b>${ng.tien_yeu}</b> cần ≤ ${so(ng.yeu.toFixed(2))}% ${ng.yeu_dat?'✅':'❌'}`:'';
     veSucManh(d.suc_manh); 
+    veTinCao(d.tin_cao);
     veLenh(d.dat); 
     veLoai(d.theo_doi || d.loai || []);
     capNhatDanhSachChon();
