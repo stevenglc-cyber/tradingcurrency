@@ -1107,6 +1107,9 @@ function capNhatDanhSachChon(){
   (duLieuGoc.dat || []).forEach(d => { if(!dsCap.includes(d.cap)) dsCap.push(d.cap); });
   (duLieuGoc.theo_doi || []).forEach(d => { if(!dsCap.includes(d.cap)) dsCap.push(d.cap); });
   (duLieuGoc.loai || []).forEach(d => { if(!dsCap.includes(d.cap)) dsCap.push(d.cap); });
+  if(duLieuGoc.da_khung){
+    Object.keys(duLieuGoc.da_khung).forEach(c => { if(!dsCap.includes(c)) dsCap.push(c); });
+  }
   if(duLieuGoc.tat_ca_nen){
     Object.keys(duLieuGoc.tat_ca_nen).forEach(c => { if(!dsCap.includes(c)) dsCap.push(c); });
   }

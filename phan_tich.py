@@ -591,14 +591,11 @@ def phan_tich(lay_nen=lay_nen_gio, bay_gio=None):
     }
     suc_manh_ds = [{"tien": TIEN[c], "phan_tram": round(suc_manh[c], 2)} for c in xep_hang]
 
-    # Tạo kho dữ liệu đa khung (M15, H4, 1D) kèm trọn bộ Sonic R (EMA 34 H/C/L, 89, 200, 610)
+    # Tạo kho dữ liệu đa khung (M15, H4, 1D, 1W) kèm trọn bộ Sonic R (EMA 34 H/C/L, 89, 200, 610) cho CẢ 28 CẶP TIỀN
     da_khung = {}
-    cac_cap_can_lay = [d["cap"] for d in theo_doi[:5]]
-    for d in dat:
-        if d["cap"] not in cac_cap_can_lay:
-            cac_cap_can_lay.append(d["cap"])
+    cac_cap_can_lay = [f"{TIEN[i]}/{TIEN[j]}" for (i, j) in CAP]
 
-    print(f"Đang tải song song nến M15, 1D và 1W kèm Sonic R cho {len(cac_cap_can_lay)} cặp theo dõi...")
+    print(f"Đang tải song song nến M15, 1D và 1W kèm Sonic R cho toàn bộ {len(cac_cap_can_lay)} cặp tiền...")
     def _tai_da_khung_1_cap(ten_cap):
         so_le = 3 if "JPY" in ten_cap else 5
         parts = ten_cap.split('/')
@@ -622,7 +619,7 @@ def phan_tich(lay_nen=lay_nen_gio, bay_gio=None):
             "W": pack_m15_d1.get("W", []),
         }
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=12) as ex:
         futs_dk = [ex.submit(_tai_da_khung_1_cap, tc) for tc in cac_cap_can_lay]
         for fut in as_completed(futs_dk):
             try:
@@ -1004,9 +1001,9 @@ def main():
             kq["du_lieu_mau"] = True
     kq["du_lieu_mau"] = dung_mau
 
-    # Ghi file data.json cho trang web
+    # Ghi file data.json dạng nén gọn (separators) để tải cực nhanh trên mobile dù đủ 28 cặp x 4 khung
     with open(FILE_DATA, "w", encoding="utf-8") as f:
-        json.dump(kq, f, ensure_ascii=False, indent=2)
+        json.dump(kq, f, ensure_ascii=False, separators=(",", ":"))
     print(f"Đã cập nhật {FILE_DATA}")
 
     # 1. Kiểm tra nến 4 giờ mới đóng
